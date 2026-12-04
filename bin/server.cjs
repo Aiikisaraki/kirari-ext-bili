@@ -145,6 +145,14 @@ const methods = {
 
 function slim(v) { return { bvid: String(v.bvid||''), title: String(v.title||'').replace(/<[^>]+>/g,''), category: String(v.tname||v.category||''), play: Number(v.play||v.stat?.view||0), duration: String(v.duration||''), pubdate: Number(v.pubdate||0) }; }
 
+function invokeService(methodTable, method, params) {
+  const p = params || {};
+  const fn = methodTable[String(method || '')];
+  if (!fn) throw new Error('未知方法：' + method);
+  const args = Array.isArray(p.args) ? p.args : [];
+  return fn(args, p.conversationContext);
+}
+
 async function simpleWrite(kind, target, fn) {
   const chk = guard.check(kind, { target }, {});
   if (!chk.ok) return { ok:false, blocked:true, reason:chk.reason, message:chk.message };
@@ -161,10 +169,7 @@ async function handle(msg) {
   if (method === 'capability.list') { reply(id, { capabilities: [] }); return; }
   if (method === 'service.call') {
     const p = params || {};
-    const fn = methods[String(p.method || '')];
-    if (!fn) throw new Error('未知方法：' + p.method);
-    const args = Array.isArray(p.params?.args) ? p.params.args : [];
-    reply(id, await fn(args));
+    reply(id, await invokeService(methods, p.method, p.params));
     return;
   }
   throw new Error('未知动词：' + method);
@@ -184,3 +189,5 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => { if (!disposed) process.exit(0); });
 
 api.init().then(() => log('ready, loggedIn=' + api.loggedIn() + ' banned=' + (api.bannedFor() > 0))).catch(e => log('init 失败:', e.message));
+
+module.exports = { invokeService };
