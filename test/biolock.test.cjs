@@ -168,7 +168,7 @@ test('持久化坏档自愈：坏 JSON / 半坏档 → 规范化写回', () => {
     skipChance: 'NaN',
     lastWakes: { '2026-11-25|good': { count: 1, lastAt: 1, lastAction: 'wake' }, 'junk': { count: 5 } },
   }));
-  r = bio.load();
+  r = bio.load(at('2026-11-25', '21:00'));
   assert.strictEqual(r.state.windows.length, 1, '坏窗口剔除，好窗口保留');
   assert.strictEqual(r.state.skipChance, 0.2, '非法 skipChance 回退默认');
   assert.deepStrictEqual(Object.keys(r.state.lastWakes), ['2026-11-25|good'], '坏记账键丢弃');
@@ -189,7 +189,7 @@ test('记账不复活：跨天 key 隔离 + 旧账自动清理', () => {
   // 昨天的账不挡今天的醒
   assert.strictEqual(bio.shouldWake(now), true, '昨天的账不复活到今天');
   // 3 天前的旧账被清掉
-  const { state } = bio.load();
+  const { state } = bio.load(now);
   assert.ok(!('2026-11-20|old' in state.lastWakes), '过期记账被清理');
   assert.ok('2026-11-24|e' in state.lastWakes, '近期记账保留');
   // skip 也占位：跳过的窗口今日不复活
@@ -198,7 +198,7 @@ test('记账不复活：跨天 key 隔离 + 旧账自动清理', () => {
   assert.strictEqual(bio.shouldWake(now, () => 0), false, '跳过占位后不再醒');
   assert.strictEqual(bio.usedCount('e', now), 1);
   // 重启（重新 load）后仍然生效 —— 记账在盘上，不在内存里
-  assert.strictEqual(bio.load().state.lastWakes['2026-11-25|e'].lastAction, 'skip');
+  assert.strictEqual(bio.load(now).state.lastWakes['2026-11-25|e'].lastAction, 'skip');
   assert.strictEqual(bio.usedCount('e', now), 1, '重启不复活');
 });
 
@@ -300,3 +300,18 @@ test('调度器：安静时段不醒；隔夜计划作废', async () => {
 });
 
 test.after(() => { bio.useStore(null); });
+
+test('模拟时间下读写计划不清掉当日额度，默认时钟仍会清理过期记录', t => {
+  const now = at('2026-11-25', '21:00');
+  t.mock.method(Date, 'now', () => at('2026-12-13', '12:00'));
+  install({ windows: [{ name: 'e', start: '20:00', end: '22:00', wakes: 2 }], skipChance: 0 });
+  t.after(() => bio.useStore(null));
+  bio.mark('e', 'wake', now);
+  bio.setPlan({ action: 'skip', atMs: now, name: 'e', day: bio.dayKey(now) }, now);
+  assert.strictEqual(bio.getPlan(undefined, now).action, 'skip');
+  bio.mark('e', 'skip', now);
+  bio.clearPlan(now);
+  assert.strictEqual(bio.usedCount('e', now), 2);
+  assert.strictEqual(bio.evaluate(now, () => 0).reason, 'quota-used');
+  assert.deepStrictEqual(Object.keys(bio.load().state.lastWakes), []);
+});

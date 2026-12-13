@@ -27,7 +27,7 @@ const notes = require('../commands/notes.cjs');
 // discover / explore：0.3.0 重构时丢失，2026-11-25 补回（lib/discover.cjs）
 const discoverMod = require('../lib/discover.cjs');
 
-const api = new BiliApi();
+let api;
 let disposed = false;
 function log() { console.error('[bili-ext]', ...arguments); }
 function send(o) { if (!disposed) process.stdout.write(JSON.stringify(o) + '\n'); }
@@ -165,7 +165,7 @@ async function handle(msg) {
   const { id, method, params } = msg || {};
   if (method === 'host.hello') { reply(id, { ok: true, api: 1, pack: 'com.akisaki.bili.explore' }); return; }
   if (method === 'host.ping') { reply(id, { ok: true }); return; }
-  if (method === 'host.dispose') { disposed = true; reply(id, { ok: true }); setTimeout(() => process.exit(0), 50); return; }
+  if (method === 'host.dispose') { reply(id, { ok: true }); disposed = true; setTimeout(() => process.exit(0), 50); return; }
   if (method === 'capability.list') { reply(id, { capabilities: [] }); return; }
   if (method === 'service.call') {
     const p = params || {};
@@ -175,19 +175,22 @@ async function handle(msg) {
   throw new Error('未知动词：' + method);
 }
 
-process.stdin.setEncoding('utf-8');
-let buf = '';
-process.stdin.on('data', (chunk) => {
-  buf += chunk;
-  const lines = buf.split('\n'); buf = lines.pop() || '';
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    let msg; try { msg = JSON.parse(line); } catch (e) { log('坏 JSON:', e.message); continue; }
-    handle(msg).catch((e) => replyError(msg.id, e.message));
-  }
-});
-process.stdin.on('end', () => { if (!disposed) process.exit(0); });
+if (require.main === module) {
+  api = new BiliApi();
+  process.stdin.setEncoding('utf-8');
+  let buf = '';
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    const lines = buf.split('\n'); buf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let msg; try { msg = JSON.parse(line); } catch (e) { log('坏 JSON:', e.message); continue; }
+      handle(msg).catch((e) => replyError(msg.id, e.message));
+    }
+  });
+  process.stdin.on('end', () => { if (!disposed) process.exit(0); });
 
-api.init().then(() => log('ready, loggedIn=' + api.loggedIn() + ' banned=' + (api.bannedFor() > 0))).catch(e => log('init 失败:', e.message));
+  api.init().then(() => log('ready, loggedIn=' + api.loggedIn() + ' banned=' + (api.bannedFor() > 0))).catch(e => log('init 失败:', e.message));
+}
 
 module.exports = { invokeService };
