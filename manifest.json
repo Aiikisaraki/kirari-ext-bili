@@ -19,7 +19,7 @@
       "title": "B站探索"
     }
   ],
-  "permissions": [],
+  "permissions": ["network", "filesystem:data"],
   "resources": {
     "minRamMb": 128,
     "gpuRecommended": false
