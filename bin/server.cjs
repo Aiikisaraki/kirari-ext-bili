@@ -27,6 +27,12 @@ const notes = require('../commands/notes.cjs');
 // discover / explore：0.3.0 重构时丢失，2026-11-25 补回（lib/discover.cjs）
 const discoverMod = require('../lib/discover.cjs');
 
+const CHANNELS = { enabled: '总开关', autoBrowse: '自主闲逛', comment: '评论', dynamic: '动态', dm: '私信', like: '点赞', coin: '投币', favorite: '收藏' };
+function fullMeta(v) {
+  const bvid = String(v?.bvid || '');
+  return { bvid, url: bvid ? 'https://www.bilibili.com/video/' + bvid : '', title: String(v?.title || ''), category: String(v?.category || v?.tname || '') };
+}
+
 let api;
 let disposed = false;
 function log() { console.error('[bili-ext]', ...arguments); }
@@ -141,6 +147,131 @@ const methods = {
   async scrubObservation(a) { return scrubObservation(a?.[0]||{}); },
   async isSafeBiliMemory(a) { const x=a?.[0]||{}; return { safe: isSafeBiliMemory(String(x.text||x||''), x.knownPersons||[], x.publicContent === true) }; },
   async isRelevantComment(a) { const x=a?.[0]||{}; return { relevant: isRelevantComment(String(x.comment||''), String(x.topic||'')) }; },
+
+  // ── 宿主兼容入口：B 站业务动作统一在这里执行 ─────────────────────────
+  // 宿主只负责主人私聊权限、总开关与宿主设置/活动状态；其余动作路由、校验、
+  // 安全清洗、记忆素材格式和分享提示词都由插件负责。
+  async execute(a) {
+    const req = a?.[0] || {};
+    const input = req.input && typeof req.input === 'object' ? req.input : {};
+    const action = String(req.action || input.action || '');
+    const settings = req.settings && typeof req.settings === 'object' ? req.settings : {};
+    const knownPersons = Array.isArray(req.knownPersons) ? req.knownPersons.map(String) : [];
+    const call = (name, payload) => methods[name]([payload]);
+    const ownerResult = (value) => ({ ok: true, audience: 'owner', ...value });
+
+    if (action === 'popular') return ownerResult({ videos: ((await call('popular', { count: Number(input.count) || 5 })) || []).map(fullMeta) });
+    if (action === 'search') return ownerResult({ videos: ((await call('search', { keyword: String(input.keyword || ''), page: 1 })) || []).map(fullMeta) });
+    if (action === 'musicSearch') return ownerResult({ videos: ((await call('musicSearch', { keyword: String(input.keyword || ''), page: 1 })) || []).map(fullMeta) });
+    if (action === 'opus') return ownerResult({ article: await call('opus', String(input.opusId || '')) });
+    if (action === 'liveInfo') return ownerResult({ info: await call('liveInfo', { roomId: Number(input.roomId) || 0 }) });
+    if (action === 'liveList') return ownerResult({ list: await call('liveList', { count: Number(input.count) || 10 }) });
+    if (action === 'subtitles') return { ok: true, list: await call('subtitles', { bvid: String(input.bvid || '') }) };
+    if (action === 'comments') return { ok: true, list: await call('comments', { bvid: String(input.bvid || ''), count: 20 }) };
+    if (action === 'loginStatus') return { ok: true, ...(await call('loginStatus', {})) };
+    if (action === 'qrGenerate') return { ok: true, ...(await call('qrGenerate', {})) };
+    if (action === 'qrPoll') return { ok: true, ...(await call('qrPoll', {})) };
+    if (action === 'logout') return { ok: true, ...(await call('logout', {})) };
+    if (action === 'settings') return { ok: true, ...settings };
+    if (action === 'debrief') return { ok: true, ...(await call('debrief', { bvid: String(input.bvid || ''), noFrames: input.noFrames !== false, comments: Number(input.comments) || 8 })) };
+    if (action === 'receipts') return { ok: true, ...(await call('receipts', { count: Number(input.count) || 10 })) };
+    if (action === 'affect') return { ok: true, ...(await call('affect', input.experiences ? { experiences: input.experiences } : {})) };
+    if (action === 'diaryAddEvent') {
+      const ev = { type: String(input.type || 'note'), bvid: String(input.bvid || ''), topic: String(input.topic || ''), text: String(input.text || ''), visibility: String(input.visibility || 'private') };
+      await call('diaryAddEvent', ev);
+      return { ok: true, sent: ev };
+    }
+    if (action === 'diaryBuildPrompt') return { ok: true, ...(await call('diaryBuildPrompt', { date: String(input.date || ''), visibility: String(input.visibility || 'public') })) };
+    if (action === 'diaryCommit') { await call('diaryCommit', { date: String(input.date || ''), publicText: String(input.publicText || ''), privateText: String(input.privateText || '') }); return { ok: true }; }
+    if (action === 'diaryShow') return { ok: true, ...(await call('diaryShow', { which: String(input.which || 'public'), days: Number(input.days) || 1 })) };
+    if (action === 'notesAdd') return { ok: true, ...(await call('notesAdd', { bvid: String(input.bvid || ''), title: String(input.title || ''), excerpt: String(input.excerpt || ''), takeaway: String(input.takeaway || '') })) };
+    if (action === 'notesRecall') return { ok: true, ...(await call('notesRecall', { keywords: input.keywords || [] })) };
+    if (action === 'notesStats') return { ok: true, ...(await call('notesStats', {})) };
+    if (action === 'watch') return { ok: true, ...(await call('watch', { bvid: String(input.bvid || '') })) };
+    if (action === 'biolock') return { ok: true, ...(await call('biolock', {})) };
+    if (action === 'reviewList') return { ok: true, pending: await call('listPending', {}) };
+    if (action === 'reviewDecide') return { ok: true, ...(await call('decide', { id: String(input.reviewId || input.id || ''), approve: !!input.approve })) };
+    if (action === 'round') {
+      const r = await call('round', { maxVideos: Number(input.maxVideos) || 5, deepCount: Number(input.deepCount) || 2, keywords: input.keywords || [], avoidWords: input.avoidWords || [] });
+      return { ok: true, ...r, activity: '刷B站' };
+    }
+
+    const writeMap = { like: 'like', coin: 'coin', favorite: 'favorite', comment: 'comment', opusLike: 'like', opusCoin: 'coin', opusFavorite: 'favorite' };
+    if (writeMap[action]) {
+      const gate = writeMap[action];
+      if (!settings[gate]) return { ok: false, error: 'B站' + CHANNELS[gate] + '未开启，请先在设置或命令里开启（需二次确认）' };
+      if (action === 'comment' && !isRelevantComment(String(input.text || ''), '')) {
+        return { ok: false, error: '评论必须围绕当前视频话题、只表达看法态度，且不能引流或私信' };
+      }
+      if (action.startsWith('opus')) return { ok: true, ...(await call(action, { opusId: String(input.opusId || '') })) };
+      return { ok: true, ...(await call(action, { bvid: String(input.bvid || ''), text: String(input.text || ''), num: Number(input.num) || 1 })) };
+    }
+
+    if (action === 'discover' || action === 'explore') {
+      if (action === 'discover' && input.fromSchedule === true && !settings.autoBrowse) {
+        return { ok: false, disabled: true, error: '自主闲逛已关闭（autoBrowse=false）' };
+      }
+      let result;
+      let mark;
+      if (action === 'discover') {
+        const seenBvids = Array.isArray(input.seenBvids) && input.seenBvids.length ? input.seenBvids.map(String) : historyMod.seenBvids();
+        result = await call('discover', { seenBvids, count: Number(input.count) || 3, knownPersons });
+        mark = '[B站见闻·她自己的经历] ';
+      } else {
+        const keyword = String(input.keyword || '').trim();
+        if (!keyword) return { ok: false, error: 'explore 需要 keyword' };
+        result = await call('explore', { keyword, takeaway: String(input.takeaway || '').slice(0, 120), knownPersons });
+        mark = '[B站探索·关键词「' + keyword + '」] ';
+      }
+      const remember = [];
+      const shareTitles = [];
+      for (const ob of (result.observations || [])) {
+        if (ob && ob.title) shareTitles.push(String(ob.title));
+        if (!isSafeBiliMemory(String(ob?.text || ''), knownPersons, true)) continue;
+        remember.push({
+          content: mark + ob.text + (ob.bvid ? '（' + ob.bvid + '）' : ''),
+          scope: 'self', source: 'observed', kind: 'event', visibility: 'private', importance: 4,
+          meta: { text: String(ob.text || ''), bvid: String(ob.bvid || '') },
+        });
+      }
+      const videos = (result.videos || []).map((v) => ({ ...fullMeta(v), score: v.score }));
+      if (action === 'discover') {
+        return {
+          ok: true, audience: 'owner', personalized: result.personalized, totalCandidates: result.totalCandidates,
+          videos, remember, shareTitles, activity: '刷B站',
+          note: '她自己从' + (result.personalized ? '你账号的推荐流' : '公开热门') + '里挑的；公开输出只谈当前话题',
+        };
+      }
+      return {
+        ok: true, audience: 'owner', keyword: String(input.keyword || '').trim(), videos, remember,
+        note: '见闻已写入统一记忆；B站公开输出只谈当前话题',
+      };
+    }
+
+    return { ok: false, error: '未知 action: ' + action };
+  },
+
+  async buildSharePrompt(a) {
+    const x = a?.[0] || {};
+    const titles = (Array.isArray(x.titles) ? x.titles : []).map((t) => String(t || '').trim()).filter(Boolean).slice(0, 3);
+    if (!titles.length) return { prompt: '' };
+    const recentlyShared = (Array.isArray(x.recentlyShared) ? x.recentlyShared : []).map((t) => String(t || '').trim()).filter(Boolean).slice(0, 5);
+    const lines = [
+      '【刚看完B站，可能想跟他说说】',
+      '你刚从B站回来，看到这些：' + titles.map((t) => '《' + t + '》').join('、') + '。',
+      '· 想跟他讲哪条就讲哪条，讲你看到的、你怎么想的。',
+      '· **不想说就跳过**（不想说是正常选项）。别只是汇报「我刷了B站」——那是流水账。',
+      '· 最多两三句，一行一个念头。',
+      '· 他可能不回，别追。',
+      '· 别说这是「系统让我发的」，也别说「刚才刷到了」这种旁白腔 —— 就像你平时跟他聊天的样子。',
+    ];
+    if (recentlyShared.length) {
+      lines.push('· ⚠️ 这些你最近**已经跟他说过**了：' + recentlyShared.map((t) => '《' + t + '》').join('、') + '。');
+      lines.push('  **不要重复讲同一件事** —— 换个角度可以，但别像没说过一样重来一遍。');
+      lines.push('  如果这次看到的都是旧话题、没什么新东西可说，**就跳过不说**，这比重复强。');
+    }
+    return { prompt: lines.join('\n') };
+  },
 };
 
 function slim(v) { return { bvid: String(v.bvid||''), title: String(v.title||'').replace(/<[^>]+>/g,''), category: String(v.tname||v.category||''), play: Number(v.play||v.stat?.view||0), duration: String(v.duration||''), pubdate: Number(v.pubdate||0) }; }
@@ -163,7 +294,7 @@ async function simpleWrite(kind, target, fn) {
 
 async function handle(msg) {
   const { id, method, params } = msg || {};
-  if (method === 'host.hello') { reply(id, { ok: true, api: 1, pack: 'com.akisaki.bili.explore' }); return; }
+  if (method === 'host.hello') { reply(id, { ok: true, apiVersion: 1, packId: 'com.akisaki.bili.explore', api: 1, pack: 'com.akisaki.bili.explore' }); return; }
   if (method === 'host.ping') { reply(id, { ok: true }); return; }
   if (method === 'host.dispose') { reply(id, { ok: true }); disposed = true; setTimeout(() => process.exit(0), 50); return; }
   if (method === 'capability.list') { reply(id, { capabilities: [] }); return; }
