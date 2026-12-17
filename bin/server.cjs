@@ -294,12 +294,18 @@ async function simpleWrite(kind, target, fn) {
 
 async function handle(msg) {
   const { id, method, params } = msg || {};
-  if (method === 'host.hello') { reply(id, { ok: true, apiVersion: 1, packId: 'com.akisaki.bili.explore', api: 1, pack: 'com.akisaki.bili.explore' }); return; }
+  if (method === 'host.hello') { reply(id, { ok: true, apiVersion: 1, packId: 'com.akisaki.bili.explore', heartbeat: true, serviceChecks: ['bili.explore'], api: 1, pack: 'com.akisaki.bili.explore' }); return; }
   if (method === 'host.ping') { reply(id, { ok: true }); return; }
   if (method === 'host.dispose') { reply(id, { ok: true }); disposed = true; setTimeout(() => process.exit(0), 50); return; }
   if (method === 'capability.list') { reply(id, { capabilities: [] }); return; }
   if (method === 'service.call') {
     const p = params || {};
+    if (p.method === 'health') {
+      if (p.serviceId !== 'bili.explore' || typeof methods.execute !== 'function' || typeof api?.request !== 'function')
+        throw new Error('探索服务未就绪');
+      reply(id, { serviceId: p.serviceId, status: 'external' });
+      return;
+    }
     reply(id, await invokeService(methods, p.method, p.params));
     return;
   }

@@ -32,3 +32,11 @@ test('import leaves stdin untouched; CLI replies to handshake and disposal offli
   assert.equal(replies[0].result.api, 1);
   assert.equal(replies[0].result.pack, 'com.akisaki.bili.explore');
 });
+
+test('startup and status do not initialize network access', async () => {
+  const { BiliApi } = require('../lib/bili-api.cjs');
+  const api = new BiliApi();
+  api.ensureBuvid = async () => assert.fail('unexpected network initialization');
+  await api.init();
+  assert.equal(typeof api.loginStatus().loggedIn, 'boolean');
+});
